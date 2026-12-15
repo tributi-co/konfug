@@ -3,6 +3,7 @@
 import abc
 import os
 import json
+import logging
 import functools
 
 import firebase_admin
@@ -14,6 +15,8 @@ from google.auth.exceptions import DefaultCredentialsError
 
 DEFAULT_FALSEY_EXPRESSIONS = ('0', 'false', 0, False, None,)
 UTF8 = 'UTF-8'
+
+logger = logging.getLogger(__name__)
 
 
 class KonfugError(Exception):
@@ -203,22 +206,39 @@ class Konfug(object):
                 self._secretclient = None
 
             def fetch_kinds(ns):
-                kinds = {}
-                if self._skip_datastore is False:
-                    kinds = self._dataclient.query(
-                        kind=settings_kind, namespace=ns
-                    ).fetch()
-                    kinds = dict(next(iter(kinds)))
-                return kinds
+                if self._skip_datastore is not False:
+                    return {}
+                entities = self._dataclient.query(
+                    kind=settings_kind, namespace=ns
+                ).fetch()
+                try:
+                    return dict(next(iter(entities)))
+                except StopIteration:
+                    # No settings entity in this namespace. Treated per
+                    # namespace so settings already read from another one
+                    # are not discarded.
+                    if force_datastore:
+                        raise
+                    logger.warning(
+                        'Konfug: no "%s" entity found in Datastore '
+                        'namespace "%s"; ignoring that namespace.',
+                        settings_kind, ns
+                    )
+                    return {}
 
             self._settings = fetch_kinds(namespace)
             if common_namespace:
                 self._common_settings = fetch_kinds(common_namespace)
             else:
                 self._common_settings = {}
-        except (StopIteration, TypeError, DefaultCredentialsError):
+        except (StopIteration, TypeError, DefaultCredentialsError) as err:
             if force_datastore:
                 raise
+            logger.warning(
+                'Konfug: Datastore settings unavailable (%s); falling back '
+                'to environment variables and defaults.',
+                type(err).__name__
+            )
             # Defaults to empty dictionary. Settings will be taken from the
             # environment variables.
             self._common_settings = {}

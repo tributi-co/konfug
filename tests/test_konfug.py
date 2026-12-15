@@ -105,6 +105,62 @@ def test_datastore_namespace_comun_y_prioridad(monkeypatch):
     assert cfg.string("C") == "comun"
 
 
+def _cliente_datastore(por_namespace):
+    """Cliente falso: un namespace ausente del dict no tiene entidad."""
+    def query(kind, namespace):
+        resultado = mock.Mock()
+        entidad = por_namespace.get(namespace)
+        resultado.fetch.return_value = iter([entidad] if entidad else [])
+        return resultado
+
+    cliente = mock.Mock()
+    cliente.query.side_effect = query
+    return cliente
+
+
+@pytest.mark.parametrize("faltante", ["comun", "ns"])
+def test_namespace_sin_entidad_conserva_el_otro(faltante, caplog):
+    """Un namespace sin entidad no descarta lo leído del otro (F0752)."""
+    por_namespace = {"ns": {"A": "propio"}, "comun": {"C": "comun"}}
+    del por_namespace[faltante]
+    cliente = _cliente_datastore(por_namespace)
+    with mock.patch.object(konfug.datastore, "Client", return_value=cliente):
+        cfg = Konfug(
+            project_id="p", settings_kind="S", namespace="ns",
+            common_namespace="comun", skip_secret_manager=True,
+        )
+
+    if faltante == "comun":
+        assert cfg.string("A") == "propio"
+    else:
+        assert cfg.string("C") == "comun"
+    assert f'namespace "{faltante}"' in caplog.text
+
+
+def test_namespace_sin_entidad_con_force_datastore_falla():
+    cliente = _cliente_datastore({"ns": {"A": "propio"}})
+    with mock.patch.object(konfug.datastore, "Client", return_value=cliente):
+        with pytest.raises(StopIteration):
+            Konfug(
+                project_id="p", settings_kind="S", namespace="ns",
+                common_namespace="comun", skip_secret_manager=True,
+                force_datastore="1",
+            )
+
+
+def test_sin_credenciales_registra_warning(caplog):
+    with mock.patch.object(
+        konfug.datastore, "Client",
+        side_effect=konfug.DefaultCredentialsError("sin credenciales"),
+    ):
+        cfg = Konfug(
+            project_id="p", settings_kind="S", namespace="ns",
+            skip_secret_manager=True,
+        )
+    assert cfg.string("X", default_val="d") == "d"
+    assert "DefaultCredentialsError" in caplog.text
+
+
 def test_secret_desde_secret_manager(monkeypatch):
     respuesta = mock.Mock()
     respuesta.payload.data = "valor-secreto".encode("utf-8")
@@ -141,7 +197,9 @@ def test_hot_settings_usa_firestore(config):
 
 def test_firebase_submodulos_importados():
     """Sin depender de que otro módulo importe los submódulos de firebase."""
-    import subprocess
+    # Argumentos fijos (intérprete actual y código constante), sin entrada
+    # externa: B404/B603 no aplican.
+    import subprocess  # nosec B404
     import sys
 
     codigo = (
@@ -150,4 +208,4 @@ def test_firebase_submodulos_importados():
         "assert konfug.firestore.client;"
         "assert konfug.exceptions.FirebaseError"
     )
-    subprocess.run([sys.executable, "-c", codigo], check=True)
+    subprocess.run([sys.executable, "-c", codigo], check=True)  # nosec B603
